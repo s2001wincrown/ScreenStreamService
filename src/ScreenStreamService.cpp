@@ -118,13 +118,6 @@ bool ScreenStreamService::Initialize(const std::filesystem::path& configPath,
                     screen->rtmpUrl += '/';
                 screen->rtmpUrl += std::to_string(screen->screenNumber);
             }
-            screen->encoder = EncoderFactory::Create(
-                width_, height_, fps_, bitrate_ * 1000, gop_);
-            if (!screen->encoder) {
-                CLogger::LogMessage(L"Failed to open an encoder for a configured screen");
-                if (errorCode) *errorCode = ERROR_NOT_SUPPORTED;
-                return false;
-            }
             screen->flvMuxer.Open();
         }
         screens_.push_back(std::move(screen));
@@ -166,6 +159,26 @@ bool ScreenStreamService::Start(DWORD* errorCode) {
                 startedScreen->capture->Stop();
             if (errorCode) *errorCode = ERROR_GEN_FAILURE;
             return false;
+        }
+    }
+
+    if (rtmpEnabled_) {
+        for (const auto& screen : screens_) {
+            screen->encoder = EncoderFactory::Create(width_, height_, fps_,
+                bitrate_ * 1000, gop_, screen->capture->Device());
+            if (!screen->encoder) {
+                CLogger::Message(0, L"Failed to open an encoder for screen %d",
+                    screen->screenNumber);
+                for (const auto& startedScreen : screens_) {
+                    if (startedScreen->encoder) {
+                        startedScreen->encoder->Close();
+                        startedScreen->encoder.reset();
+                    }
+                    startedScreen->capture->Stop();
+                }
+                if (errorCode) *errorCode = ERROR_NOT_SUPPORTED;
+                return false;
+            }
         }
     }
 

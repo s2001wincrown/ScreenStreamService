@@ -8,9 +8,9 @@ public:
     virtual ~ICapture() = default;
     virtual bool Start() = 0;
     virtual void Stop() = 0;
-    // Returns a staging texture whose lifetime is owned by the capture object.
-    // The texture is valid until the next Capture call or Stop.
+    // Returns a GPU texture owned by the capture object, valid until the next Capture call or Stop.
     virtual ID3D11Texture2D* Capture() = 0;
+    virtual ID3D11Device* Device() const = 0;
     virtual int Width() const = 0;
     virtual int Height() const = 0;
 };

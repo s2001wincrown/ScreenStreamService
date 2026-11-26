@@ -13,6 +13,7 @@ public:
     bool Start() override;
     void Stop() override;
     ID3D11Texture2D* Capture() override;
+    ID3D11Device* Device() const override { return device_.Get(); }
     int Width() const override { return width_; }
     int Height() const override { return height_; }
 

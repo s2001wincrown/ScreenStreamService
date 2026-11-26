@@ -110,7 +110,9 @@ void HttpPreviewServer::ServeClient(SOCKET client) {
                 parameterEnd == std::string::npos ? std::string::npos : parameterEnd - screenParameter);
             validScreen = ParseScreenNumber(value, screenNumber);
         }
-        if (screenNumbers_.empty()) {
+        if (screenNumbers_.size() == 1) {
+            screenNumber = screenNumbers_.front();
+        } else if (screenNumbers_.empty()) {
             validScreen = validScreen && screenNumber == 1;
         } else {
             validScreen = validScreen && std::find(screenNumbers_.begin(),

@@ -13,6 +13,8 @@ public:
     NvencEncoder();
     ~NvencEncoder() override;
     bool Open(int w, int h, int fps, int bitrateBps, int gopSize) override;
+    bool OpenWithDevice(int w, int h, int fps, int bitrateBps, int gopSize,
+        ID3D11Device* device);
     EncodedFrame Encode(ID3D11Texture2D* texture) override;
     void Close() override;
     const char* Name() const override { return "NVENC"; }

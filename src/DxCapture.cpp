@@ -137,10 +137,10 @@ ID3D11Texture2D* DxCapture::Capture() {
     DXGI_OUTDUPL_FRAME_INFO frameInfo{};
     Microsoft::WRL::ComPtr<IDXGIResource> resource;
 
-    HRESULT hr = duplication_->AcquireNextFrame(500, &frameInfo, &resource);
+    HRESULT hr = duplication_->AcquireNextFrame(0, &frameInfo, &resource);
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) return lastTexture_.Get();
     if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_DEVICE_REMOVED ||
-        hr == DXGI_ERROR_DEVICE_RESET) {
+        hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_INVALID_CALL) {
         Recover(hr);
         return nullptr;
     }
@@ -154,40 +154,47 @@ ID3D11Texture2D* DxCapture::Capture() {
         return nullptr;
     }
 
+    const auto releaseFrame = [this]() {
+        const HRESULT releaseResult = duplication_->ReleaseFrame();
+        if (FAILED(releaseResult)) {
+            LogHResult(L"IDXGIOutputDuplication::ReleaseFrame failed", releaseResult);
+            Recover(releaseResult);
+            return false;
+        }
+        return true;
+    };
+
     // 获取纹理
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     hr = resource.As(&texture);
     if (FAILED(hr)) {
         LogHResult(L"Query captured ID3D11Texture2D failed", hr);
-        duplication_->ReleaseFrame();
+        releaseFrame();
         return nullptr;
     }
 
-    // 复制到 staging 纹理以便编码器读取
-    D3D11_TEXTURE2D_DESC texDesc{};
-    texture->GetDesc(&texDesc);
-    texDesc.Usage = D3D11_USAGE_STAGING;
-    texDesc.BindFlags = 0;
-    texDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    texDesc.MiscFlags = 0;
-
+    // Keep a reusable GPU texture so hardware encoders can consume it directly.
+    D3D11_TEXTURE2D_DESC textureDesc{};
+    texture->GetDesc(&textureDesc);
     D3D11_TEXTURE2D_DESC currentDesc{};
     if (lastTexture_) lastTexture_->GetDesc(&currentDesc);
-    if (!lastTexture_ || currentDesc.Width != texDesc.Width ||
-        currentDesc.Height != texDesc.Height) {
+    if (!lastTexture_ || currentDesc.Width != textureDesc.Width ||
+        currentDesc.Height != textureDesc.Height || currentDesc.Format != textureDesc.Format) {
         lastTexture_.Reset();
-        hr = device_->CreateTexture2D(&texDesc, nullptr, &lastTexture_);
+        textureDesc.Usage = D3D11_USAGE_DEFAULT;
+        textureDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        textureDesc.CPUAccessFlags = 0;
+        textureDesc.MiscFlags = 0;
+        hr = device_->CreateTexture2D(&textureDesc, nullptr, &lastTexture_);
         if (FAILED(hr)) {
-            LogHResult(L"ID3D11Device::CreateTexture2D staging texture failed", hr);
-            duplication_->ReleaseFrame();
+            LogHResult(L"ID3D11Device::CreateTexture2D capture texture failed", hr);
+            releaseFrame();
             return nullptr;
         }
     }
 
     context_->CopyResource(lastTexture_.Get(), texture.Get());
-    // The staging copy is independent of the duplication surface. Release the
-    // acquired frame before returning so consumers cannot block DXGI capture.
-    duplication_->ReleaseFrame();
+    if (!releaseFrame()) return nullptr;
     return lastTexture_.Get();
 }
 

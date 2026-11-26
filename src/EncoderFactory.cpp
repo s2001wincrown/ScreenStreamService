@@ -1,6 +1,9 @@
 // EncoderFactory.cpp
 #include "EncoderFactory.h"
 #include "X264Encoder.h"
+#if defined(SCREENSTREAM_ENABLE_NVENC)
+#include "NvencEncoder.h"
+#endif
 #if defined(SCREENSTREAM_ENABLE_QSV)
 #include "QsvEncoder.h"
 #endif
@@ -65,9 +68,29 @@ EncoderFactory::Type EncoderFactory::Detect() {
 }
 
 std::unique_ptr<IEncoder> EncoderFactory::Create(int width, int height, int fps,
-                                                  int bitrateBps, int gopSize) {
-    // NVENC needs the capture D3D11 device and is opened by the D3D-aware
-    // composition root. QSV and x264 use the shared system-memory NV12 path.
+                                                  int bitrateBps, int gopSize,
+                                                  ID3D11Device* captureDevice) {
+#if defined(SCREENSTREAM_ENABLE_NVENC)
+    if (captureDevice) {
+        Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        if (SUCCEEDED(captureDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) &&
+            SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&desc))) {
+            std::wstring name(desc.Description);
+            std::transform(name.begin(), name.end(), name.begin(), ::towlower);
+            if (name.find(L"nvidia") != std::wstring::npos) {
+                auto nvenc = std::make_unique<NvencEncoder>();
+                if (nvenc->OpenWithDevice(width, height, fps, bitrateBps, gopSize, captureDevice)) {
+                    CLogger::LogMessage(L"Using NVENC direct D3D11 texture input");
+                    return nvenc;
+                }
+                CLogger::LogMessage(L"NVENC initialization failed; trying compatible encoder fallback");
+            }
+        }
+    }
+#endif
+
 #if defined(SCREENSTREAM_ENABLE_QSV)
     auto qsv = std::make_unique<QsvEncoder>();
     if (qsv->Open(width, height, fps, bitrateBps, gopSize)) {
