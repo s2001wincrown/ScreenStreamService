@@ -11,8 +11,8 @@
 
 namespace {
 constexpr size_t kPathLength = MAX_PATH * 2;
-constexpr DWORD kMaximumFrames = 32;
 wchar_t g_logPath[kPathLength]{};
+wchar_t g_dumpPath[kPathLength]{};
 LONG g_handlerActive = 0;
 
 void WriteLine(HANDLE file, const char* format, ...) {
@@ -29,58 +29,54 @@ void WriteLine(HANDLE file, const char* format, ...) {
 	WriteFile(file, newline, sizeof(newline) - 1, &written, nullptr);
 }
 
-BOOL CALLBACK ReadMemory(HANDLE process, DWORD64 address, PVOID buffer,
-						 DWORD size, LPDWORD bytesRead) {
-	SIZE_T bytesTransferred = 0;
-	const BOOL succeeded = ReadProcessMemory(process,
-		reinterpret_cast<LPCVOID>(address), buffer, size, &bytesTransferred);
-	if (bytesRead) *bytesRead = static_cast<DWORD>(bytesTransferred);
-	return succeeded;
+void WriteFaultModule(HANDLE file, DWORD64 address) {
+	MEMORY_BASIC_INFORMATION memory{};
+	if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) == 0 ||
+		!memory.AllocationBase) {
+		WriteLine(file, "  module=unknown");
+		return;
+	}
+
+	char modulePath[MAX_PATH]{};
+	const DWORD length = GetModuleFileNameA(
+		static_cast<HMODULE>(memory.AllocationBase), modulePath, _countof(modulePath));
+	if (length == 0 || length >= _countof(modulePath)) {
+		WriteLine(file, "  module base=0x%016llX offset=0x%llX",
+			static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(memory.AllocationBase)),
+			static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(memory.AllocationBase)));
+		return;
+	}
+
+	WriteLine(file, "  module=%s base=0x%016llX offset=0x%llX", modulePath,
+		static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(memory.AllocationBase)),
+		static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(memory.AllocationBase)));
 }
 
-void WriteStack(HANDLE file, const EXCEPTION_POINTERS* exception) {
-	CONTEXT context = *exception->ContextRecord;
-	STACKFRAME64 frame{};
-	DWORD machineType = 0;
-#if defined(_M_X64)
-	machineType = IMAGE_FILE_MACHINE_AMD64;
-	frame.AddrPC.Offset = context.Rip;
-	frame.AddrFrame.Offset = context.Rbp;
-	frame.AddrStack.Offset = context.Rsp;
-#elif defined(_M_IX86)
-	machineType = IMAGE_FILE_MACHINE_I386;
-	frame.AddrPC.Offset = context.Eip;
-	frame.AddrFrame.Offset = context.Ebp;
-	frame.AddrStack.Offset = context.Esp;
-#else
-	WriteLine(file, "Stack walking is unsupported for this architecture.");
-	return;
-#endif
-	frame.AddrPC.Mode = AddrModeFlat;
-	frame.AddrFrame.Mode = AddrModeFlat;
-	frame.AddrStack.Mode = AddrModeFlat;
+LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS* exception) {
+	HANDLE dump = CreateFileW(g_dumpPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+		CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (dump != INVALID_HANDLE_VALUE) {
+		MINIDUMP_EXCEPTION_INFORMATION info{};
+		info.ThreadId = GetCurrentThreadId();
+		info.ExceptionPointers = exception;
+		info.ClientPointers = FALSE;
+		const BOOL succeeded = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(),
+			dump, MiniDumpNormal, exception ? &info : nullptr, nullptr, nullptr);
+		const DWORD error = succeeded ? ERROR_SUCCESS : GetLastError();
+		FlushFileBuffers(dump);
+		CloseHandle(dump);
 
-	HANDLE process = GetCurrentProcess();
-	HANDLE thread = GetCurrentThread();
-	for (DWORD index = 0; index < kMaximumFrames; ++index) {
-		if (!StackWalk64(machineType, process, thread, &frame, &context,
-				ReadMemory, SymFunctionTableAccess64, SymGetModuleBase64, nullptr))
-			break;
-		if (frame.AddrPC.Offset == 0) break;
-		char symbolBuffer[sizeof(SYMBOL_INFO) + MAX_SYM_NAME]{};
-		auto* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolBuffer);
-		symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-		symbol->MaxNameLen = MAX_SYM_NAME;
-		DWORD64 displacement = 0;
-		if (SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol)) {
-			WriteLine(file, "  #%02lu 0x%016llX %s+0x%llX", index,
-				static_cast<unsigned long long>(frame.AddrPC.Offset), symbol->Name,
-				static_cast<unsigned long long>(displacement));
-		} else {
-			WriteLine(file, "  #%02lu 0x%016llX", index,
-				static_cast<unsigned long long>(frame.AddrPC.Offset));
+		HANDLE log = CreateFileW(g_logPath, FILE_APPEND_DATA,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (log != INVALID_HANDLE_VALUE) {
+			WriteLine(log, "Unhandled exception minidump %s: %s (error=%lu)",
+				succeeded ? "written" : "failed", g_dumpPath, error);
+			FlushFileBuffers(log);
+			CloseHandle(log);
 		}
 	}
+	return EXCEPTION_EXECUTE_HANDLER;
 }
 
 LONG CALLBACK OnFirstChanceException(EXCEPTION_POINTERS* exception) {
@@ -97,9 +93,9 @@ LONG CALLBACK OnFirstChanceException(EXCEPTION_POINTERS* exception) {
 		const EXCEPTION_RECORD* record = exception->ExceptionRecord;
 		SYSTEMTIME time{};
 		GetLocalTime(&time);
-		WriteLine(file, "[%04u-%02u-%02u %02u:%02u:%02u.%03u] First-chance access violation; thread=%lu; code=0x%08lX; address=0x%016llX",
+		WriteLine(file, "[%04u-%02u-%02u %02u:%02u:%02u.%03u] First-chance access violation; pid=%lu; thread=%lu; code=0x%08lX; address=0x%016llX",
 			time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
-			time.wSecond, time.wMilliseconds,
+			time.wSecond, time.wMilliseconds, GetCurrentProcessId(),
 			GetCurrentThreadId(), record->ExceptionCode,
 			static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(record->ExceptionAddress)));
 		if (record->NumberParameters >= 2) {
@@ -109,7 +105,25 @@ LONG CALLBACK OnFirstChanceException(EXCEPTION_POINTERS* exception) {
 			WriteLine(file, "  operation=%s; target=0x%016llX", operation,
 				static_cast<unsigned long long>(record->ExceptionInformation[1]));
 		}
-		WriteStack(file, exception);
+#if defined(_M_X64)
+		const DWORD64 instructionPointer = exception->ContextRecord->Rip;
+		const DWORD64 stackPointer = exception->ContextRecord->Rsp;
+		const DWORD64 framePointer = exception->ContextRecord->Rbp;
+#elif defined(_M_IX86)
+		const DWORD64 instructionPointer = exception->ContextRecord->Eip;
+		const DWORD64 stackPointer = exception->ContextRecord->Esp;
+		const DWORD64 framePointer = exception->ContextRecord->Ebp;
+#else
+		const DWORD64 instructionPointer = reinterpret_cast<uintptr_t>(record->ExceptionAddress);
+		const DWORD64 stackPointer = 0;
+		const DWORD64 framePointer = 0;
+#endif
+		WriteLine(file, "  registers: IP=0x%016llX SP=0x%016llX BP=0x%016llX",
+			static_cast<unsigned long long>(instructionPointer),
+			static_cast<unsigned long long>(stackPointer),
+			static_cast<unsigned long long>(framePointer));
+		WriteFaultModule(file, instructionPointer);
+		WriteLine(file, "  a minidump will be written if this exception is unhandled");
 		WriteLine(file, "");
 		FlushFileBuffers(file);
 		CloseHandle(file);
@@ -140,20 +154,19 @@ bool SetLogPath() {
 		*separator = L'\0';
 	}
 
-	return SUCCEEDED(StringCchPrintfW(g_logPath, _countof(g_logPath),
-		L"%s\\ScreenStream-crash.log", directory));
+	if (FAILED(StringCchPrintfW(g_logPath, _countof(g_logPath),
+		L"%s\\ScreenStream-crash.log", directory)))
+		return false;
+	return SUCCEEDED(StringCchPrintfW(g_dumpPath, _countof(g_dumpPath),
+		L"%s\\ScreenStream-crash-%lu.dmp", directory, GetCurrentProcessId()));
 }
 }
 
 bool ExceptionLogger::Install() {
 	if (!SetLogPath()) return false;
 
-	HANDLE process = GetCurrentProcess();
-	SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
-	if (!SymInitialize(process, nullptr, TRUE) && GetLastError() != ERROR_INVALID_PARAMETER)
-		return false;
-
 	if (!AddVectoredExceptionHandler(1, OnFirstChanceException))
 		return false;
+	SetUnhandledExceptionFilter(OnUnhandledException);
 	return true;
 }

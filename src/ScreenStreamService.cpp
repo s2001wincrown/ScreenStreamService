@@ -14,6 +14,28 @@
 #include <utility>
 
 namespace {
+class SrwLockExclusiveGuard {
+public:
+    explicit SrwLockExclusiveGuard(SRWLOCK* lock) : lock_(lock) {
+        AcquireSRWLockExclusive(lock_);
+    }
+    ~SrwLockExclusiveGuard() { ReleaseSRWLockExclusive(lock_); }
+
+private:
+    SRWLOCK* lock_;
+};
+
+class SrwLockSharedGuard {
+public:
+    explicit SrwLockSharedGuard(SRWLOCK* lock) : lock_(lock) {
+        AcquireSRWLockShared(lock_);
+    }
+    ~SrwLockSharedGuard() { ReleaseSRWLockShared(lock_); }
+
+private:
+    SRWLOCK* lock_;
+};
+
 bool ParseMonitorList(const std::string& value, std::vector<int>& monitors) {
     size_t start = 0;
     while (start < value.size()) {
@@ -45,8 +67,9 @@ struct ScreenStreamService::ScreenPipeline {
     std::unique_ptr<IEncoder> encoder;
     FlvMuxer flvMuxer;
     RtmpPublisher publisher;
-    std::mutex previewMutex;
+    SRWLOCK previewLock = SRWLOCK_INIT;
     std::atomic<bool> previewFrameRequested{ false };
+    std::atomic<ULONGLONG> lastPreviewRequestLog{ 0 };
     std::vector<uint8_t> latestJpeg;
 };
 
@@ -76,6 +99,7 @@ bool ScreenStreamService::Initialize(const std::filesystem::path& configPath,
     }
 
     previewEnabled_ = cfg.GetBool("preview", "enabled", true);
+    previewDiagnostics_ = cfg.GetBool("preview", "diagnostics", false);
     if (previewEnabled_) {
         previewPort_ = cfg.GetInt("preview", "port", 8888);
         previewWidth_ = cfg.GetInt("preview", "width", 640);
@@ -131,11 +155,13 @@ bool ScreenStreamService::Initialize(const std::filesystem::path& configPath,
         preview_ = std::make_unique<HttpPreviewServer>(
             previewPort_, previewWidth_, previewHeight_,
             previewQuality_, previewMaxFps_, std::move(screenNumbers),
-            [this](int screenNumber) { return GrabPreviewFrame(screenNumber); });
+            [this](int screenNumber) { return GrabPreviewFrame(screenNumber); },
+            previewDiagnostics_);
     }
 
-    CLogger::Message(0, L"Initialized: RTMP=%s, preview=%s, screens=%d, capture fps=%d",
+    CLogger::Message(0, L"Initialized: RTMP=%s, preview=%s, preview diagnostics=%s, screens=%d, capture fps=%d",
         rtmpEnabled_ ? L"ON" : L"OFF", previewEnabled_ ? L"ON" : L"OFF",
+        previewDiagnostics_ ? L"ON" : L"OFF",
         static_cast<int>(screens_.size()), captureFps_);
     return true;
 }
@@ -243,7 +269,15 @@ void ScreenStreamService::StreamLoop() {
             lastFrame = now;
             for (size_t i = 0; i < screens_.size(); ++i) {
                 auto& screen = *screens_[i];
+                const bool previewRequested = previewDiagnostics_ &&
+                    screen.previewFrameRequested.load();
+                if (previewRequested)
+                    CLogger::Message(0, L"Preview diagnostics: screen %d capture begin",
+                        screen.screenNumber);
                 auto texture = screen.capture->Capture();
+                if (previewRequested)
+                    CLogger::Message(0, L"Preview diagnostics: screen %d capture returned texture=%p, size=%dx%d",
+                        screen.screenNumber, texture, screen.capture->Width(), screen.capture->Height());
                 if (!texture) continue;
 
                 const auto previewNow = std::chrono::steady_clock::now();
@@ -253,11 +287,12 @@ void ScreenStreamService::StreamLoop() {
                     nextPreviewFrame[i] = previewNow + previewInterval;
                     auto jpeg = JpegEncoder::Encode(texture,
                         screen.capture->Width(), screen.capture->Height(),
-                        previewWidth_, previewHeight_, previewQuality_);
+                        previewWidth_, previewHeight_, previewQuality_,
+                        previewDiagnostics_, screen.screenNumber);
                     if (!jpeg.empty()) {
                         const size_t jpegSize = jpeg.size();
                         {
-                            std::lock_guard<std::mutex> lock(screen.previewMutex);
+                            SrwLockExclusiveGuard lock(&screen.previewLock);
                             screen.latestJpeg = std::move(jpeg);
                         }
                         if (!previewFrameLogged[i]) {
@@ -305,8 +340,21 @@ std::vector<uint8_t> ScreenStreamService::GrabPreviewFrame(int screenNumber) {
     for (const auto& screen : screens_) {
         if (screen->screenNumber == screenNumber) {
             screen->previewFrameRequested.store(true);
-            std::lock_guard<std::mutex> lock(screen->previewMutex);
-            return screen->latestJpeg;
+            std::vector<uint8_t> jpeg;
+            {
+                SrwLockSharedGuard lock(&screen->previewLock);
+                jpeg = screen->latestJpeg;
+            }
+            if (previewDiagnostics_) {
+                const ULONGLONG now = GetTickCount64();
+                ULONGLONG previous = screen->lastPreviewRequestLog.load();
+                if (now - previous >= 1000 &&
+                    screen->lastPreviewRequestLog.compare_exchange_strong(previous, now)) {
+                    CLogger::Message(0, L"Preview diagnostics: HTTP client requested screen %d; cached JPEG bytes=%llu",
+                        screenNumber, static_cast<unsigned long long>(jpeg.size()));
+                }
+            }
+            return jpeg;
         }
     }
     return {};

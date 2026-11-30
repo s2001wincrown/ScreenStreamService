@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
-#include <mutex>
 
 #include "ICapture.h"
 #include "IEncoder.h"
@@ -38,6 +37,7 @@ private:
     // 配置
     bool rtmpEnabled_ = false;
     bool previewEnabled_ = false;
+    bool previewDiagnostics_ = false;
 
     // 主链路参数
     int width_ = 1920;

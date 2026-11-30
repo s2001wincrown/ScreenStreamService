@@ -10,5 +10,6 @@ struct JpegEncoder {
     static std::vector<uint8_t> Encode(ID3D11Texture2D* texture,
                                        int srcW, int srcH,
                                        int dstW, int dstH,
-                                       int quality);
+                                       int quality, bool diagnostics = false,
+                                       int screenNumber = 0);
 };

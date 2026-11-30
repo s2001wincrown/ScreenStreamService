@@ -173,7 +173,8 @@ int DesktopApp::RunWatchdog(const std::wstring& executablePath) {
 		CloseHandle(mutex);
 		return 1;
 	}
-	CLogger::LogMessage(L"Watchdog started in the interactive user session");
+	CLogger::Message(0, L"Watchdog started in the interactive user session; pid=%lu; executable=%ls",
+		GetCurrentProcessId(), executablePath.c_str());
 
 	int result = 0;
 	for (;;) {
@@ -210,8 +211,8 @@ int DesktopApp::RunWatchdog(const std::wstring& executablePath) {
 		if (!GetExitCodeProcess(process.hProcess, &exitCode)) {
 			CLogger::LogError(L"Unable to read desktop worker exit code", GetLastError());
 		} else {
-			CLogger::Message(0, L"Desktop worker exited with code %lu (0x%08lX); restarting",
-				exitCode, exitCode);
+			CLogger::Message(0, L"Desktop worker pid=%lu exited with code %lu (0x%08lX); restarting",
+				process.dwProcessId, exitCode, exitCode);
 		}
 		CloseHandle(process.hThread);
 		CloseHandle(process.hProcess);
@@ -227,6 +228,8 @@ int DesktopApp::RunWatchdog(const std::wstring& executablePath) {
 int DesktopApp::RunWorker() {
 	std::wstring executablePath;
 	if (!GetExecutablePath(executablePath)) return 1;
+	CLogger::Message(0, L"Worker process identity: pid=%lu; executable=%ls",
+		GetCurrentProcessId(), executablePath.c_str());
 
 	HANDLE stopEvent = OpenEventW(SYNCHRONIZE, FALSE, kStopEvent);
 	if (!stopEvent) {

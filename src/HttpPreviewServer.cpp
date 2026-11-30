@@ -10,6 +10,17 @@
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
+class SrwLockExclusiveGuard {
+public:
+    explicit SrwLockExclusiveGuard(SRWLOCK* lock) : lock_(lock) {
+        AcquireSRWLockExclusive(lock_);
+    }
+    ~SrwLockExclusiveGuard() { ReleaseSRWLockExclusive(lock_); }
+
+private:
+    SRWLOCK* lock_;
+};
+
 bool ParseScreenNumber(const std::string& value, int& screenNumber) {
     if (value.empty()) return false;
     const auto result = std::from_chars(value.data(), value.data() + value.size(), screenNumber);
@@ -19,10 +30,12 @@ bool ParseScreenNumber(const std::string& value, int& screenNumber) {
 }
 
 HttpPreviewServer::HttpPreviewServer(int port, int width, int height,
-    int quality, int maxFps, std::vector<int> screenNumbers, FrameGrabber grabber)
+    int quality, int maxFps, std::vector<int> screenNumbers, FrameGrabber grabber,
+    bool diagnostics)
     : port_(port), width_(width), height_(height),
       frameIntervalMs_(maxFps > 0 ? (std::max)(1, 1000 / maxFps) : 66),
-      screenNumbers_(std::move(screenNumbers)), grabber_(std::move(grabber)) {}
+      diagnostics_(diagnostics), screenNumbers_(std::move(screenNumbers)),
+      grabber_(std::move(grabber)) {}
 
 HttpPreviewServer::~HttpPreviewServer() { Stop(); }
 
@@ -38,7 +51,7 @@ void HttpPreviewServer::Stop() {
         listenSocket_ = INVALID_SOCKET;
     }
     {
-        std::lock_guard<std::mutex> lock(clientsMutex_);
+        SrwLockExclusiveGuard lock(&clientsLock_);
         for (SOCKET client : clients_) shutdown(client, SD_BOTH);
     }
     if (thread_.joinable()) thread_.join();
@@ -62,13 +75,22 @@ bool HttpPreviewServer::SendAll(SOCKET socket, const char* data, size_t size) {
 
 void HttpPreviewServer::ServeClient(SOCKET client) {
     clientCount_.fetch_add(1);
+    if (diagnostics_)
+        CLogger::Message(0, L"Preview diagnostics: client thread %lu entered; socket=%llu",
+            GetCurrentThreadId(), static_cast<unsigned long long>(client));
     {
-        std::lock_guard<std::mutex> lock(clientsMutex_);
+        SrwLockExclusiveGuard lock(&clientsLock_);
         clients_.push_back(client);
     }
+    if (diagnostics_)
+        CLogger::Message(0, L"Preview diagnostics: client thread %lu registered socket",
+            GetCurrentThreadId());
 
     char request[4096]{};
     const int received = recv(client, request, sizeof(request) - 1, 0);
+    if (diagnostics_)
+        CLogger::Message(0, L"Preview diagnostics: client thread %lu recv returned %d; socket error=%d",
+            GetCurrentThreadId(), received, received == SOCKET_ERROR ? WSAGetLastError() : 0);
     if (received > 0) {
         CLogger::Message(0, L"HTTP preview client connected; request bytes=%d", received);
         std::string requestLine(request, static_cast<size_t>(received));
@@ -120,6 +142,9 @@ void HttpPreviewServer::ServeClient(SOCKET client) {
         }
 
         const bool pageRequest = path == "/" || path == "/index.html" || path.empty();
+        if (diagnostics_)
+            CLogger::Message(0, L"Preview diagnostics: client thread %lu parsed path='%S' screen=%d valid=%s",
+                GetCurrentThreadId(), path.c_str(), screenNumber, validScreen ? L"yes" : L"no");
         if (!validScreen) {
             static constexpr char notFound[] =
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -145,7 +170,13 @@ image.onload=()=>setTimeout(refresh,100);image.onerror=()=>setTimeout(refresh,10
                 CLogger::LogError(L"HTTP preview page send failed",
                     static_cast<DWORD>(WSAGetLastError()));
         } else if (path == "/snapshot.jpg") {
+            if (diagnostics_)
+                CLogger::Message(0, L"Preview diagnostics: client thread %lu snapshot grab begin; screen=%d",
+                    GetCurrentThreadId(), screenNumber);
             const auto jpeg = grabber_(screenNumber);
+            if (diagnostics_)
+                CLogger::Message(0, L"Preview diagnostics: client thread %lu snapshot grab returned %llu bytes",
+                    GetCurrentThreadId(), static_cast<unsigned long long>(jpeg.size()));
             if (jpeg.empty()) {
                 static constexpr char unavailable[] =
                     "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n"
@@ -169,11 +200,17 @@ image.onload=()=>setTimeout(refresh,100);image.onerror=()=>setTimeout(refresh,10
                 "Pragma: no-cache\r\n"
                 "Connection: close\r\n\r\n";
             if (SendAll(client, response.data(), response.size())) {
+                if (diagnostics_)
+                    CLogger::Message(0, L"Preview diagnostics: client thread %lu MJPEG stream started; screen=%d",
+                        GetCurrentThreadId(), screenNumber);
                 auto nextFrame = std::chrono::steady_clock::now();
                 bool firstFrameSent = false;
                 while (running_) {
                     nextFrame += std::chrono::milliseconds(frameIntervalMs_);
                     auto jpeg = grabber_(screenNumber);
+                    if (diagnostics_ && jpeg.empty())
+                        CLogger::Message(0, L"Preview diagnostics: client thread %lu MJPEG grab returned no frame; screen=%d",
+                            GetCurrentThreadId(), screenNumber);
                     if (!jpeg.empty()) {
                         const std::string header = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
                             std::to_string(jpeg.size()) + "\r\n\r\n";
@@ -210,7 +247,7 @@ image.onload=()=>setTimeout(refresh,100);image.onerror=()=>setTimeout(refresh,10
     shutdown(client, SD_BOTH);
     closesocket(client);
     {
-        std::lock_guard<std::mutex> lock(clientsMutex_);
+        SrwLockExclusiveGuard lock(&clientsLock_);
         clients_.erase(std::remove(clients_.begin(), clients_.end(), client), clients_.end());
     }
     clientCount_.fetch_sub(1);
