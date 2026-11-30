@@ -34,6 +34,7 @@ set(SOURCES
     src/ScreenStreamService.cpp
     src/ServiceMain.cpp
     src/DesktopApp.cpp
+    src/ExceptionLogger.cpp
 )
 
 add_executable(ScreenStream WIN32 ${SOURCES})
@@ -60,6 +61,7 @@ target_link_libraries(ScreenStream PRIVATE
     dxgi
     windowscodecs
     ws2_32
+    dbghelp
     ${CMAKE_SOURCE_DIR}/thirdparty/libx264/lib/x64/libx264.lib
     ${CMAKE_SOURCE_DIR}/thirdparty/librtmp-and-rtmpdump-for-Windows/x64/Release/librtmp.lib
     ${CMAKE_SOURCE_DIR}/thirdparty/openssl1_0-win-build-main/build-VS2026/x64/Release/libeay32.lib

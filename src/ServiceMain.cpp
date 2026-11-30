@@ -1,4 +1,5 @@
 #include "DesktopApp.h"
+#include "ExceptionLogger.h"
 #include <Logger.h>
 #include <windows.h>
 #include <shellapi.h>
@@ -36,6 +37,8 @@ void PrintFailure(const wchar_t* operation) {
 int RunCommandLine(int argc, wchar_t* argv[]) {
     AttachToParentConsole();
     CLogger::Initialise(0);
+    if (!ExceptionLogger::Install())
+        CLogger::LogError(L"Unable to install first-chance access-violation logger", GetLastError());
     CLogger::Message(0, L"Process started with %d argument(s)", argc - 1);
 
     const wchar_t* command = argc >= 2 ? argv[1] : L"--start";

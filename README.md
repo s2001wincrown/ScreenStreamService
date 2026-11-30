@@ -12,7 +12,7 @@ Run these from an interactive user session:
 - `ScreenStream.exe --stop` stops the watchdog and worker.
 - Launching `ScreenStream.exe` without arguments starts the watchdog.
 
-The watchdog restarts the worker if it exits or crashes, with a five-second delay between attempts. The GUI-subsystem app does not open a console at sign-in; command-line management commands attach to the calling console when available. The worker and watchdog write diagnostics to `%LOCALAPPDATA%\ScreenStream\ScreenStream.log`.
+The watchdog restarts the worker if it exits or crashes, with a five-second delay between attempts. The GUI-subsystem app does not open a console at sign-in; command-line management commands attach to the calling console when available. The worker and watchdog write diagnostics to `%LOCALAPPDATA%\ScreenStream\ScreenStream.log`; first-chance access violations are recorded with stack addresses in `%LOCALAPPDATA%\ScreenStream\ScreenStream-crash.log`.
 
 The HTTP preview page is at `http://127.0.0.1:8888/`. It refreshes finite JPEG snapshots so the browser page can finish loading. JPEG encoding is requested on demand by active preview clients and is skipped when no preview client is connected. `/stream` remains available for clients that want a continuous MJPEG response, which intentionally stays open and may show a loading indicator in a browser tab.
 
