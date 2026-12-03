@@ -1,6 +1,7 @@
 // src/DxCapture.cpp
 #include "DxCapture.h"
 #include <Logger.h>
+#include <limits>
 
 namespace {
 void LogHResult(const wchar_t* operation, HRESULT result) {
@@ -8,6 +9,51 @@ void LogHResult(const wchar_t* operation, HRESULT result) {
     CLogger::Message(0, L"%s HRESULT=0x%08X", operation,
         static_cast<unsigned int>(result));
 }
+}
+
+bool GetAttachedMonitorIndices(std::vector<int>& monitorIndices) {
+    monitorIndices.clear();
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) {
+        LogHResult(L"CreateDXGIFactory1 failed while enumerating displays", hr);
+        return false;
+    }
+
+    int outputIndex = 0;
+    for (UINT adapterIndex = 0; ; ++adapterIndex) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        hr = factory->EnumAdapters(adapterIndex, &adapter);
+        if (hr == DXGI_ERROR_NOT_FOUND) break;
+        if (FAILED(hr)) {
+            LogHResult(L"IDXGIFactory::EnumAdapters failed while enumerating displays", hr);
+            return false;
+        }
+
+        for (UINT adapterOutputIndex = 0; ; ++adapterOutputIndex) {
+            Microsoft::WRL::ComPtr<IDXGIOutput> output;
+            hr = adapter->EnumOutputs(adapterOutputIndex, &output);
+            if (hr == DXGI_ERROR_NOT_FOUND) break;
+            if (FAILED(hr)) {
+                LogHResult(L"IDXGIAdapter::EnumOutputs failed while enumerating displays", hr);
+                return false;
+            }
+            if (outputIndex == (std::numeric_limits<int>::max)()) {
+                CLogger::LogMessage(L"Too many DXGI outputs to enumerate display indices");
+                return false;
+            }
+
+            DXGI_OUTPUT_DESC desc{};
+            hr = output->GetDesc(&desc);
+            if (FAILED(hr)) {
+                LogHResult(L"IDXGIOutput::GetDesc failed while enumerating displays", hr);
+                return false;
+            }
+            if (desc.AttachedToDesktop) monitorIndices.push_back(outputIndex);
+            ++outputIndex;
+        }
+    }
+    return true;
 }
 
 DxCapture::DxCapture(int monitorIndex, int fps)

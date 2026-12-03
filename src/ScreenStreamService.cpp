@@ -109,25 +109,55 @@ bool ScreenStreamService::Initialize(const std::filesystem::path& configPath,
     }
 
     const std::string monitors = cfg.Get("capture", "monitors");
-    if (monitors.empty()) {
-        const int monitor = cfg.GetInt("capture", "monitor", 0);
-        if (monitor < 0 || monitor == (std::numeric_limits<int>::max)()) {
-            CLogger::LogMessage(L"Invalid capture monitor index in configuration");
+    const std::string monitor = cfg.Get("capture", "monitor", "0");
+    if (!monitors.empty()) {
+        if (!ParseMonitorList(monitors, captureMonitors_)) {
+            CLogger::LogMessage(L"Invalid capture monitors list; use unique non-negative indices separated by commas");
             if (errorCode) *errorCode = ERROR_INVALID_PARAMETER;
             return false;
         }
-        captureMonitors_.push_back(monitor);
-    } else if (!ParseMonitorList(monitors, captureMonitors_)) {
-        CLogger::LogMessage(L"Invalid capture monitors list; use unique non-negative indices separated by commas");
-        if (errorCode) *errorCode = ERROR_INVALID_PARAMETER;
-        return false;
+    } else if (monitor.find(',') != std::string::npos) {
+        if (!ParseMonitorList(monitor, captureMonitors_)) {
+            CLogger::LogMessage(L"Invalid capture monitor list; use unique non-negative indices separated by commas");
+            if (errorCode) *errorCode = ERROR_INVALID_PARAMETER;
+            return false;
+        }
+    } else {
+        int monitorIndex = 0;
+        const auto result = std::from_chars(monitor.data(), monitor.data() + monitor.size(), monitorIndex);
+        if (result.ec != std::errc{} || result.ptr != monitor.data() + monitor.size()) {
+            CLogger::LogMessage(L"Invalid capture monitor value; use -1 or a non-negative DXGI output index");
+            if (errorCode) *errorCode = ERROR_INVALID_PARAMETER;
+            return false;
+        }
+        if (monitorIndex == -1) {
+            if (!GetAttachedMonitorIndices(captureMonitors_)) {
+                if (errorCode) *errorCode = ERROR_GEN_FAILURE;
+                return false;
+            }
+            if (captureMonitors_.empty()) {
+                CLogger::LogMessage(L"No displays are currently attached to the desktop");
+                if (errorCode) *errorCode = ERROR_NOT_FOUND;
+                return false;
+            }
+            CLogger::Message(0, L"Capture monitor=-1 selected all %d attached display(s)",
+                static_cast<int>(captureMonitors_.size()));
+        } else if (monitorIndex < 0 || monitorIndex == (std::numeric_limits<int>::max)()) {
+            CLogger::LogMessage(L"Invalid capture monitor index in configuration");
+            if (errorCode) *errorCode = ERROR_INVALID_PARAMETER;
+            return false;
+        } else {
+            captureMonitors_.push_back(monitorIndex);
+        }
     }
     captureFps_ = cfg.GetInt("capture", "fps", 30);
 
     for (const int monitorIndex : captureMonitors_) {
         auto screen = std::make_unique<ScreenPipeline>();
         screen->monitorIndex = monitorIndex;
-        screen->screenNumber = monitorIndex + 1;
+        screen->screenNumber = static_cast<int>(screens_.size()) + 1;
+        CLogger::Message(0, L"Preview/stream screen %d is mapped to DXGI output index %d",
+            screen->screenNumber, monitorIndex);
         screen->capture.reset(CreateCapture(monitorIndex, captureFps_));
         if (!screen->capture) {
             CLogger::LogMessage(L"Failed to create capture instance");

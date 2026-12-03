@@ -4,6 +4,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+#include <vector>
 
 class DxCapture : public ICapture {
 public:
@@ -31,3 +32,5 @@ private:
     Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> lastTexture_;
 };
+
+bool GetAttachedMonitorIndices(std::vector<int>& monitorIndices);
